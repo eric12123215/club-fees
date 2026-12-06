@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>羽球社每週分帳</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #f2f1e7; color: #182d25; font: 16px/1.6 system-ui, sans-serif; }
+header { background: #173b30; color: #fffdf2; padding: 2.5rem 1rem 3.5rem; }
+header > div, main { max-width: 800px; margin: auto; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(2rem, 6vw, 3.25rem); }
+header p { color: #d3e7d8; }
+main { padding: 0 1rem 2rem; margin-top: -1.5rem; }
+section { background: #fffef8; border: 1px solid #d7ded0; border-radius: 18px; padding: clamp(1rem, 4vw, 1.65rem); margin-bottom: 1rem; }
+h2 { margin-bottom: .65rem; font-size: 1.25rem; }
+.costs, .person { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.person { grid-template-columns: minmax(0, 1fr) 6rem auto auto; align-items: end; padding: .75rem 0; border-bottom: 1px solid #e2e7dc; }
+label { display: block; }
+input:not([type=checkbox]) { width: 100%; display: block; margin-top: .2rem; border: 1px solid #859889; border-radius: 8px; background: white; padding: .5rem .65rem; color: inherit; font: inherit; }
+input[type=checkbox] { accent-color: #216348; width: 1.15rem; height: 1.15rem; }
+.check { display: flex; align-items: center; gap: .4rem; min-height: 44px; }
+button { border: 1px solid #859889; border-radius: 9px; padding: .5rem .75rem; min-height: 44px; font: inherit; cursor: pointer; color: inherit; background: #edf4eb; }
+button[type=submit] { color: white; background: #216348; border-color: #216348; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid #986109; outline-offset: 2px; }
+.actions { display: flex; gap: .65rem; flex-wrap: wrap; margin-top: 1rem; }
+.hint { color: #495e51; font-size: .9rem; }
+.notice { margin-top: .65rem; color: #7d3520; }
+table { width: 100%; border-collapse: collapse; margin-top: .7rem; }
+th, td { padding: .5rem .3rem; text-align: left; border-bottom: 1px solid #e2e7dc; overflow-wrap: anywhere; }
+th:last-child, td:last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+tfoot { font-weight: 700; }
+@media (max-width: 530px) {
+  .person { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .remove { justify-self: end; }
+}
+</style>
+</head>
+<body>
+<header><div><h1>羽球社每週分帳</h1><p>填入這週的費用與出席名單，算出每人應付金額。</p></div></header>
+<main>
+<form id="weekly">
+  <section aria-labelledby="cost-title">
+    <h2 id="cost-title">本週費用</h2>
+    <div class="costs">
+      <label>場地費總額（元）<input id="court" type="number" min="0" max="999999999" step="1" required placeholder="0"></label>
+      <label>球費總額（元）<input id="shuttles" type="number" min="0" max="999999999" step="1" required placeholder="0"></label>
+    </div>
+  </section>
+  <section aria-labelledby="people-title">
+    <h2 id="people-title">出席名單 <small id="count"></small></h2>
+    <p class="hint">第一次來打球請勾選「新人」。</p>
+    <div id="people"></div>
+    <div class="actions">
+      <button type="button" id="add">＋ 新增出席者</button>
+      <button type="submit">計算每人應付</button>
+    </div>
+  </section>
+</form>
+<section aria-labelledby="result-title">
+  <h2 id="result-title">本週應付</h2>
+  <p id="status" class="hint" role="status">填好費用和名單後，即可計算。</p>
+  <p id="notice" class="notice" hidden></p>
+  <table id="results" hidden>
+    <thead><tr><th scope="col">出席者</th><th scope="col">時段數</th><th scope="col">應付金額</th></tr></thead>
+    <tbody></tbody>
+    <tfoot><tr><th scope="row" colspan="2">應收合計</th><td id="total"></td></tr></tfoot>
+  </table>
+  <p class="hint" style="margin-top:.65rem">球費按人頭平分。場地費按時段分攤，新人免付的場地費由一般社員按人頭平分。</p>
+</section>
+</main>
+<template id="person-template">
+  <div class="person">
+    <label>姓名<input class="name" type="text" maxlength="60" required></label>
+    <label>時段數<input class="slots" type="number" min="1" max="9999" step="1" value="1" required></label>
+    <label class="check"><input class="newcomer" type="checkbox">新人</label>
+    <button class="remove" type="button">移除</button>
+  </div>
+</template>
+<script>
+'use strict';
+
+function splitCosts(court, shuttles, people) {
+  const count = BigInt(people.length);
+  const slots = people.reduce((sum, person) => sum + person.slots, 0n);
+  const newcomers = people.filter(person => person.newcomer);
+  const regularCount = count - BigInt(newcomers.length);
+  const waivedSlots = newcomers.reduce((sum, person) => sum + person.slots, 0n);
+  const uncovered = regularCount === 0n ? court : 0n;
+  const regularDivisor = regularCount || 1n;
+  const denominator = count * slots * regularDivisor;
+  const bills = people.map(person => {
+    let numerator = shuttles * slots * regularDivisor;
+    if (!person.newcomer) {
+      numerator += court * count * (person.slots * regularCount + waivedSlots);
+    }
+    return { amount: numerator / denominator, remainder: numerator % denominator };
+  });
+  const total = court + shuttles - uncovered;
+  const roundedDown = bills.reduce((sum, bill) => sum + bill.amount, 0n);
+  const byRemainder = [...bills].sort((a, b) =>
+    a.remainder === b.remainder ? 0 : a.remainder > b.remainder ? -1 : 1
+  );
+  for (let index = 0; index < Number(total - roundedDown); index++) {
+    byRemainder[index].amount += 1n;
+  }
+  return { bills, total, uncovered };
+}
+
+const get = id => document.getElementById(id);
+const form = get('weekly');
+const list = get('people');
+const results = get('results');
+const status = get('status');
+const notice = get('notice');
+const format = new Intl.NumberFormat('zh-TW');
+const money = amount => format.format(amount) + ' 元';
+
+function invalidate() {
+  if (!results.hidden) status.textContent = '資料已更新，請重新計算。';
+  results.hidden = true;
+  notice.hidden = true;
+}
+
+function updateCount() {
+  get('count').textContent = '（' + list.children.length + ' 人）';
+  for (const button of list.querySelectorAll('.remove')) {
+    button.disabled = list.children.length === 1;
+  }
+}
+
+function addPerson(focus = false) {
+  const row = get('person-template').content.firstElementChild.cloneNode(true);
+  const name = row.querySelector('.name');
+  row.querySelector('.remove').addEventListener('click', () => {
+    const neighbor = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
+    updateCount();
+    invalidate();
+    neighbor.querySelector('.name').focus();
+  });
+  list.append(row);
+  updateCount();
+  invalidate();
+  if (focus) name.focus();
+}
+
+get('add').addEventListener('click', () => addPerson(true));
+form.addEventListener('input', event => {
+  if (event.target.matches('.name')) event.target.setCustomValidity('');
+  invalidate();
+});
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const names = [...list.querySelectorAll('.name')];
+  const blank = names.find(input => !input.value.trim());
+  if (blank) {
+    blank.setCustomValidity('請輸入姓名。');
+    blank.reportValidity();
+    return;
+  }
+  const people = [...list.children].map(row => ({
+    name: row.querySelector('.name').value.trim(),
+    slots: BigInt(row.querySelector('.slots').valueAsNumber),
+    newcomer: row.querySelector('.newcomer').checked
+  }));
+  const split = splitCosts(BigInt(get('court').valueAsNumber), BigInt(get('shuttles').valueAsNumber), people);
+  const rows = people.map((person, index) => {
+    const row = document.createElement('tr');
+    const name = person.name + (person.newcomer ? '（新人）' : '');
+    for (const value of [name, format.format(person.slots), money(split.bills[index].amount)]) {
+      row.insertCell().textContent = value;
+    }
+    return row;
+  });
+  results.tBodies[0].replaceChildren(...rows);
+  get('total').textContent = money(split.total);
+  results.hidden = false;
+  status.textContent = '已算出 ' + people.length + ' 人的金額。尾差優先分配給小數餘額較大者，同額按名單順序。';
+  notice.hidden = split.uncovered === 0n;
+  notice.textContent = '本週全是新人，場地費 ' + money(split.uncovered) + ' 尚待處理。';
+});
+addPerson();
+</script>
+</body>
+</html>
